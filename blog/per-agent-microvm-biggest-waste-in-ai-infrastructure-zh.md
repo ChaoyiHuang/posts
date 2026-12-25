@@ -96,7 +96,7 @@ Sandswap 给 tinyVM 做了四层强隔离：
 | 3. 每节点守护进程  | sandlot(exec/prov): 严格有序交换（一个 SandFS ↔ 一个 tinyVM）；四级不变量；存储平面从种子派生卷名，该种子从不暴露给 sandvmm。 | 交换边界：只有在换出被证明完成后才复用 VM；证明失败则强制销毁 VM；被攻陷的 VMM 无法枚举同级卷。 |
 | 4. 主机 | Host: 挂载标志（nosuid、nodev）；设备节点所有权；封闭的 DevicePolicy；vsockguard eBPF 程序仅放行 sandlot 到 Warden 端口；nftables 租户网络基线；服务身份拆分。 | 任何组件都无法从内部削弱的内容：挂载标志、设备所有权、租户网络基线，以及门控 Warden 端口的服务身份。 |
 
-详细可参考四层隔离一节：[Sandswap：面向 AI Agent 的超高效沙箱，第 11 页](https://chaoyihuang.github.io/posts/blog/sandswap-ultra-high-efficient-sandbox-for-ai-agents.html#11)。实际上在 overlay SandFS 下，base layer 在宿主机层面确保只读，Agent 只能写 `workspace/` 和 `/home/agent`，篡改不了 base layer 的任何东西。
+详细可参考四层隔离一节：[isolation and swap](https://github.com/ChaoyiHuang/sandswap/blob/main/docs/how-it-works/isolation-and-swap.md)。实际上在 overlay SandFS 下，base layer 在宿主机层面确保只读，Agent 只能写 `workspace/` 和 `/home/agent`，篡改不了 base layer 的任何东西。
 
 还有一个更高意义上的安全隔离：只用一次的 tinyVM。tinyVM 只包含 kernel 和 PID 1 warden，因此可以急速启动一台新的 tinyVM 放进 pool。这样 tinyVM 甚至可以只服务单个 SandFS：一旦被 swap-out，就销毁这台 tinyVM。把 recycle policy 的复用次数降到 1 个 AI Agent，就确保了极高强度的隔离安全。作者把这个功能留给厂商去做差异化竞争力。
 
