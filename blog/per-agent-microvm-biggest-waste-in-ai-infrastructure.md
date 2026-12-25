@@ -3,44 +3,40 @@ title: "Is the Per-Agent microVM the Biggest Waste in AI Infrastructure?"
 layout: post
 nav_order: 3
 parent: Blog
-description: "A per-agent microVM idles over 99% of the time waiting for the LLM (P95 1.06–1.18 s) while tool execution needs only ~2 ms. Sandswap time-shares a purpose-built tinyVM across agents at millisecond granularity, cutting sandbox cost 50–100×."
+description: "Sandswap time-shares a purpose-built tinyVM across agents at millisecond granularity, cutting sandbox cost 50–100×."
 date: 2026-11-17
 ---
 
-Even for the simplest thought, an LLM response has a P95 of over a second, while reading or writing a 1&nbsp;MB file takes about 2 milliseconds. Giving every AI agent a resident VM or microVM **wastes 99% of those resources**. Have agent sandbox technologies actually solved this pain point?
+In a real code-editing task in Claude Code, the LLM call took 54.31 seconds for reasoning and thinking, while tool execution took only 0.30 seconds, and reading or writing Python source files took just 1.1–1.3 milliseconds. Giving every AI agent a resident VM/microVM **wastes 99% of those resources**.
 
-While the LLM thinks for a second, your microVM sits idle for close to a second; with no session active, it is 100% idle. **Tool execution is the only part that genuinely needs strong isolation**, and it lasts milliseconds. Stuffing an entire agent into a resident microVM and then making it "on-demand" with fast boot, snapshots, freeze, restore, hibernate, and so on is, in essence, putting lipstick on ten- and twenty-year-old abstractions (microVM, VM, container) and stitching patches onto them in the hope of serving a completely new kind of workload: the AI agent.
-
-Below is the detailed analysis. I am also putting Sandswap and tinyVM, which I built from scratch, on the table. Challenges from any angle are welcome.
+While the LLM thinks for a second, your microVM sits idle for close to a second; with no session active, it is 100% idle. **Tool execution is the only part that genuinely needs strong isolation**, and it lasts milliseconds. Stuffing an entire AI agent into a resident microVM and then making it "on-demand" with fast boot, snapshots, freeze, restore, hibernate, and so on is, in essence, patching ten- and twenty-year-old technical abstractions (microVM, VM, container), stitching them up in the hope of serving a completely new kind of AI agent workload.
 
 ## Why run AI agents on server technology from ten or twenty years ago (VMs/containers)?
 
-VMs were created more than twenty years ago to partition multi-core servers. Containers came about ten years ago to package applications across their lifecycle, and cloud-native application services grew on top of them.
-
-Neither of these was designed for AI agents.
-
-An agent autonomously generates untrusted code, waits several seconds for LLM inference, executes tools as the LLM instructs, sends the results back so the LLM can decide the next step, and repeats this loop over and over.
-
-LLM responses, even without extended reasoning, measure P95 at 1.06 to 1.18 seconds in tests; reading or writing a 1&nbsp;MB file takes roughly 2 milliseconds. Put both the reasoning loop and tool execution inside a VM or container, and the core contradiction is **strict isolation versus extreme idleness**: your sandbox spins at 100% idle through the LLM's thinking loop, burning expensive compute.
+A typical AI agent workflow goes like this: the AI agent sends a request to LLM inference and waits several seconds, then executes tools as the LLM instructs, sends the results back to the LLM to decide the next step, and repeats this loop over and over.
 
 ```
-one step of the agent loop, roughly to scale:
+one step of the agent loop, iterative until final response:
 
-|------- LLM responds, P95 1.06-1.18 s -------|-- exec ~2 ms --|
-               microVM idle                        microVM busy
-
-2 ms of execution in a ~1.1 s step: the sandbox idles over 99% of the time
+|-- LLM req/resp > 1s --|-- prepare microVM ~500ms --|-- exec ~1.3 ms --|
+         microVM idle        microVM resume              microVM busy
 ```
+
+Mainstream sandbox technology today puts the entire AI agent into a dedicated microVM for strong isolation, because AI agents generate unsafe code. Before executing a tool call, since waiting for the LLM takes a very long time — as short as 1–2 seconds, as long as tens of seconds — the microVM is usually snapshotted and hibernated to yield CPU and memory resources, then resumed to execute the tool when the LLM response arrives. Sandbox resume times vary by product: E2B > 570 ms, Agent Substrate < 500 ms.
+
+In fact, VMs were created more than twenty years ago to partition multi-core servers; containers came about ten years ago to package applications across their lifecycle, and cloud-native application services followed.
+
+Neither of these was designed for the workload characteristics of AI agents.
 
 VMs, containers, cloud-native, service meshes... for many years this stack has faced long-running workloads, keeping resources busy most of the time by handling many concurrent business flows inside a single instance, and therefore provisioning capacity by expected concurrency.
 
-That model carried business logic just fine for the past decade or so. But for a single-instance AI agent, the instance is idle when there is no session, and during an active session the resources are still idle while the LLM is inferring. Resources are only truly needed while the agent's main loop and tool execution run. How long is the main loop? **Milliseconds.** Tool execution? **Also milliseconds.** Keeping a VM instance (or a container inside a VM) assigned to a single agent at all times is simply too wasteful.
+That model carried business logic just fine for the past decade or so. But for a single-instance AI agent, the instance is idle when there is no session, and during an active session the resources are still idle while the LLM is inferring. Resources are only truly needed while the agent's main loop and tool execution run. How long is the main loop? **Milliseconds.** Tool execution? **Also milliseconds.** Keeping a microVM instance (or a container inside a VM) assigned to a single agent at all times is simply too wasteful.
 
-The AI agent is a new, IO-dominated workload, completely different from every workload that came before.
+Stuffing both the reasoning loop and tool execution into a VM/container, the core contradiction is **strict isolation versus extreme idleness**.
 
-Yet every sandbox project today, facing this brand-new agent workload, responds the same way. Because agent tool execution runs unsafe, dynamically generated code and needs high-assurance isolation, they conclude the whole agent must go into a microVM, and then they patch the VM/container stack to shave the idle waste: one microVM or pod per agent (Firecracker, Kata, gVisor...), then pedal to the metal on microVM boot time, snapshot generation time, hibernate time, swap-out and restore time. Snapshot, suspend, pause, resume, restore, KSM, CoW... which of these is not a patch sewn onto ten or twenty years of old technology?
+The AI agent is a new, IO-dominated workload, completely different from every workload that came before. But every sandbox project today, facing this brand-new workload that is the AI agent, sees that agent tool execution involves unsafe, dynamically generated code and needs high-assurance isolation, and — without considering that the workload's characteristics call for a completely new technology — stuffs the whole AI agent into a microVM, then stitches patches onto the VM/container stack to reduce idle waste: one microVM/pod per agent (Firecracker, Kata, gVisor...), then going all out to speed up microVM boot time, snapshot generation time, hibernate time, swap-out and restore time. Snapshot/suspend/pause/resume/restore/... which of these is not a patch sewn onto ten or twenty years of old technology?
 
-Making a VM or container "on-demand" through snapshots or fast boot is, in essence, lipstick on an old abstraction. It looks like idle time has been reclaimed through resource sharing, but do snapshot storage and restore, network bandwidth, and storage space not cost money? The extra cost simply pops out at the other end.
+Existing sandbox technology improves CPU and memory utilization through snapshot restore or fast boot, but has never done the economics. Aren't the extra resource and latency overhead of snapshot storage/restore, and the network bandwidth and storage space it consumes, costs too? Paying a 500 ms microVM resume for 1.3 ms of execution means CPU and memory can only run 1–2 tool calls per second, so over 90% of CPU and memory is still wasted on worthless work. Do these extra costs add up?
 
 When a company like Meta configures a long-running VM for every user, the cost is far too high. Where is the sustainability in that?
 
@@ -67,7 +63,7 @@ Sandswap treats the strongly isolated tool execution of AI agents as a first-cla
 A compute-and-disk decoupled tinyVM architecture built from scratch for AI agents ([github.com/ChaoyiHuang/sandswap](https://github.com/ChaoyiHuang/sandswap)):
 
 - ⚡ Pure-compute tinyVM: only a custom-hardened guest kernel plus a PID 1 warden. Zero built-in rootfs.
-- ⚡ Dynamic SandFS swap: the agent's rootfs directory (SandFS) mounts on demand via virtio-fs allow-dirs (~2.3 ms cold, ~0.96 ms warm); files and pip/apt installs persist.
+- ⚡ Dynamic SandFS swap: the agent's rootfs directory (SandFS) mounts on demand via virtio-fs allow-dirs (~2.3 ms cold, ~0.96 ms warm); persisted content does not disappear across switches.
 - ⚡ Zero legacy baggage: no boot, no image pull, no snapshot/suspend/resume/restore.
 - ⚡ Millisecond reclamation: once idle exceeds a configurable threshold (as low as 1 ms), SandFS swaps out asynchronously without blocking the response path (about 3.1 ms), cleaning state for the next agent.
 - ⚡ Four layers of strong isolation: a custom-hardened guest kernel, the PID 1 warden, the dedicated sandvmm, and host-side defenses together form four isolation layers, matching or exceeding a traditional VM.
@@ -75,6 +71,10 @@ A compute-and-disk decoupled tinyVM architecture built from scratch for AI agent
 In bare-metal KVM benchmarks, a single tinyVM can be reused up to 183 times per second in the ideal case. Agent reasoning takes seconds while command execution takes milliseconds, so one tinyVM rotates through 50–100 agents per second: **sandbox cost drops by 50–100×**.
 
 Agents execute commands through two interfaces with identical semantics, HTTPS and MCP (zero code changes). Every path is designed for ultra-low latency, and isolation security is never traded for speed. The same architecture extends to serverless scenarios.
+
+Persisting everything is Sandswap's first architectural principle. As mentioned earlier, actual file reads and writes take milliseconds — even for a 1 MB file, a read or write is on the order of 2 ms — while LLM thinking or inference time is usually seconds, from a few seconds to tens of seconds or longer. So in each loop, persisting any tool-execution result is negligible relative to the LLM response. **This asymmetry is the foundation of Sandswap's first architectural design principle: everything should be persisted.** In the AI agent scenario, there is no need at all to rely on in-memory state snapshots. Because persistence is fast and stored in the SandFS, it supports rollback, redo, and replay of task execution, while also allowing the SandFS to be safely swapped in and out of the tinyVM. The tinyVM itself stays stateless, so there is no need to freeze/snapshot, restore, or maintain a VM memory image between idle LLM turns. **This principle, grounded in the workload's characteristics, is what makes Sandswap's compute–disk decoupling possible: disk is always the persistent source of truth for state, and the tinyVM is nothing but stateless pure computation.**
+
+Claude Code, DeepSeek Harness, and AgentScope can integrate seamlessly with Sandswap and complete real code-modification tasks, showing that Sandswap's mechanisms are fully usable in real business.
 
 See the appendix for the load benchmark report, the benchmark report, and reproduction instructions.
 
@@ -88,14 +88,14 @@ Zero residue: **nothing of agent A ever survives onto agent B**. Swap-out is mor
 
 Sandswap also builds four layers of strong isolation into the tinyVM:
 
-| Layer | Where | Component | What it enforces |
-| ----- | ----- | --------- | ---------------- |
-| 1 | Guest | Hardened custom guest kernel + PID 1 warden | Every syscall the agent can reach is allowlisted and least-privileged |
-| 2 | Hypervisor | sandvmm | sandvmm holds no capabilities; a compromised sandvmm sees only the current SandFS, never another agent's |
-| 3 | Tenant binding | Sandlot | One tinyVM holds exactly one SandFS at a time; the SandFS volname is randomized and directory names are invisible inside the guest |
-| 4 | Host | sandvmm, sandlot, every process and resource | Role separation with minimal privilege per compromise, so a breach cannot spread; bpf programs secure the transport paths |
+| Layer | Mechanism | Security role |
+| ----- | --------- | ------------- |
+| 1. In-tinyVM | Warden (PID 1) + custom-hardened guest kernel. Chroot/mount stack rooted at the active SandFS; per-exec fence (setsid, NO_NEW_PRIVS, capability drop, seccomp deny-list); Warden self-hardening; hardened kernel underneath. | What a guest process can name: paths above the active SandFS are unreachable; even a fully hostile agent cannot reach the Warden or escape the mount root. |
+| 2. Per tinyVM | sandvmm (VMM). Single virtio-fs device; allowed_dirs filter exposes only the active SandFS under a per-generation alias; uniform ENOENT off-list; openat2(RESOLVE_IN_ROOT) + O_NOFOLLOW. | What exists for the guest at all: sibling tenants are ENOENT; even a compromised VMM is bounded by the traverse-only share root and 128-bit derived names. |
+| 3. Per node daemon | sandlot (exec/prov). Strictly ordered swap (one SandFS ↔ one tinyVM); four-level invariant; storage-plane derived volume names from a seed never exposed to sandvmm. | The swap boundary: a VM is reused only after swap-out is proven complete; failed proof forces VM destruction; a compromised VMM cannot enumerate sibling volumes. |
+| 4. The machine | Host. Mount flags (nosuid,nodev); per-owner device nodes; closed DevicePolicy; vsockguard eBPF program admitting only the sandlot on the Warden port; nftables tenant network baseline; service-identity split. | What no component can weaken from inside: mount flags, device ownership, the tenant network baseline, and the service identities that gate the Warden port. |
 
-Details in the four-layer isolation section: [Sandswap: ultra efficient sandboxes for AI agents, §11](https://chaoyihuang.github.io/posts/blog/sandswap-ultra-high-efficient-sandbox-for-ai-agents.html#11). In practice, under overlay SandFS the base layer is enforced read-only at the host level: the agent can only write to `workspace/` and `/home/agent`, and cannot tamper with anything in the base layer.
+Details in the four-layer isolation section: [isolation and swap](https://github.com/ChaoyiHuang/sandswap/blob/main/docs/how-it-works/isolation-and-swap.md). In practice, under overlay SandFS the base layer is enforced read-only at the host level: the agent can only write to `workspace/` and `/home/agent`, and cannot tamper with anything in the base layer.
 
 And one higher degree of isolation still: the single-use tinyVM. A tinyVM contains only the kernel and the PID 1 warden, so a fresh one can be booted into the pool extremely fast. A tinyVM can then serve just a single SandFS: as soon as it is swapped out, the tinyVM is destroyed. Dropping the recycle policy's reuse count to one agent buys very high-assurance isolation security. The author leaves this capability to vendors as a differentiator.
 
@@ -149,6 +149,7 @@ Sandswap hands egress policy control to third parties, but on the host side, out
   <li>Code and docs: <a href="https://github.com/ChaoyiHuang/sandswap">github.com/ChaoyiHuang/sandswap</a></li>
   <li>Bare-metal benchmark: <a href="https://chaoyihuang.github.io/sandswap/benchmark/baremetal.html">chaoyihuang.github.io/sandswap/benchmark/baremetal.html</a></li>
   <li>Bare-metal load benchmark: <a href="https://chaoyihuang.github.io/sandswap/benchmark/baremetal-load.html">chaoyihuang.github.io/sandswap/benchmark/baremetal-load.html</a></li>
+  <li>Sandswap + Claude Code / DSH / AgentScope: <a href="https://github.com/ChaoyiHuang/sandswap/tree/main/examples">sandswap examples</a></li>
   <li>Claude Managed Agents: get to production 10x faster: <a href="https://claude.com/resources/articles/claude-managed-agents">claude.com/resources/articles/claude-managed-agents</a></li>
 </ul>
 <p class="disclaimer">(All views in this post are the author's own.)</p>

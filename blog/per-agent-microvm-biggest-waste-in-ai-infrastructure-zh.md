@@ -75,7 +75,7 @@ Agent 通过两个接口执行命令，语义完全一致——HTTPS 和 MCP（�
 
 一切持久化是Sandswap的第一架构原则。前文提到实际文件读写在毫秒级，即使1MB的文件，读或写也在2ms的级别，而LLM 的思考或推理时间通常为秒级，几秒到数十秒甚至更长，这样每次循环中任何工具执行结果的持久化相对于LLM响应来说，就微不足道的。**这种不对称性是 Sandswap 第一项架构设计原则的基础：一切都应持久化**。在AI Agent场景下，完全没有必要依赖内存状态快照。由于持久化快速且存放在SandFS中，它支持任务执行的回滚、重做和重放，同时允许 SandFS 安全地换入和换出 tinyVM。tinyVM 本身保持无状态，就无需在空闲的 LLM 轮次之间冻结/快照、恢复或维护 VM 内存镜像。**这一深入业务负载特征的原则使得Sandswap计算—磁盘解耦成为可能：磁盘是永远是持久化的状态事实来源，tinyVM 只是无状态的纯粹计算**。
 
-Claude Code，DeekSeek Harness，AgentScope可以和Sandswap无缝集成并完成真实的代码修改任务，说明Sandswap的机制完全可以用于真实的业务中。
+Claude Code，DeepSeek Harness，AgentScope可以和Sandswap无缝集成并完成真实的代码修改任务，说明Sandswap的机制完全可以用于真实的业务中。
 
 参考附录的负载基准报告、基准报告和复现说明。
 
