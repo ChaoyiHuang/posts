@@ -4,44 +4,40 @@ layout: post
 lang: zh-CN
 nav_order: 4
 parent: Blog
-description: "为每个 AI Agent 配一台常驻 microVM，99% 的时间在等 LLM（P95 1.06–1.18 秒），而工具执行只需约 2 毫秒。Sandswap 以毫秒粒度在 Agent 间时分复用专用 tinyVM，沙箱成本降低 50–100 倍。"
+description: "Sandswap 以毫秒粒度在 Agent 间时分复用专用 tinyVM，沙箱成本降低 50–100 倍。"
 date: 2026-11-17
 ---
 
-即使最简单的思考，LLM 响应的 P95 都要 1 秒多，而读写 1MB 文件只要约 2 毫秒。为每个 AI Agent 配一台常驻 VM/microVM，**资源浪费 99%**。Agent 沙箱技术都解决这个痛点了吗？
+Claude Code的一个真实代码修改任务中：LLM调用因为推理和思考耗时 54.31秒，而工具执行耗时仅仅0.30秒，Python源代码文件读或写耗时只在1.1–1.3毫秒。为每个 AI Agent 配一台常驻 VM/microVM，**资源浪费 99%**。
 
-LLM 思考 1 秒，你的 microVM 就空转近 1 秒；没有会话的时候，它还是 100% 闲置。**工具执行才是唯一真正需要强隔离的部分**，而且是毫秒级的。把整个 AI Agent 塞进一台常驻 microVM，再靠快速启动、快照、冻结、恢复、休眠等技术来实现"按需"——本质上是在给 10 年 20 年的旧技术抽象（microVM/虚拟机/容器）涂口红，缝缝补补想解决全新类型的 AI Agent 工作负载。
-
-下面详细分析，也把我从头做的 Sandswap 和 tinyVM 拿出来，欢迎从各种角度来讨论。
+LLM 思考 1 秒，你的 microVM 就空转近 1 秒；没有会话的时候，它还是 100% 闲置。**工具执行才是唯一真正需要强隔离的部分**，而且是毫秒级的。把整个 AI Agent 塞进一台常驻 microVM，再靠快速启动、快照、冻结、恢复、休眠等技术来实现"按需"——本质上是在给 10 年 20 年的旧技术抽象（microVM/虚拟机/容器）打补丁，缝缝补补想解决全新类型的 AI Agent 工作负载。
 
 ## 为什么用十几二十年前的服务器技术（虚拟机/容器）跑 AI Agent？
 
-虚拟机是 20 多年前为了切分多核服务器的；容器是 10 年前为了应用生命周期打包封装，然后是云原生应用服务。
-
-这两样东西，没有一个是给 AI Agent 设计的。
-
-AI Agent 会自主生成不可信代码，等 LLM 推理要等好几秒，然后根据 LLM 的指示执行工具，再送到 LLM 决定下一步，如此循环往复。
-
-LLM 的响应，即使不带推理，测试显示 P95 也要 1.06 到 1.18 秒；而读写 1MB 文件，也就大约 2 毫秒。把推理循环和工具执行都塞进 VM/容器，核心矛盾就是：**严格隔离 vs 极致闲置**——你的沙箱在 LLM 思考循环期间 100% 空转，烧着昂贵的算力。
+典型的AI Agent工作流程如下：AI Agent 把请求送到 LLM 推理，要等好几秒，然后根据 LLM 的指示执行工具，再送到 LLM 决定下一步，如此循环往复。
 
 ```
-one step of the agent loop, roughly to scale:
+one step of the agent loop, iterative until final response:
 
-|------- LLM responds, P95 1.06-1.18 s -------|-- exec ~2 ms --|
-               microVM idle                        microVM busy
-
-2 ms of execution in a ~1.1 s step: the sandbox idles over 99% of the time
+|-- LLM req/resp > 1s --|-- prepare microVM ~500ms --|-- exec ~1.3 ms --|
+         microVM idle        microVM resume              microVM busy
 ```
+
+当前主流沙箱技术，因为AI Agent生成不安全的代码，因此把整个AI Agent塞进一个独立专用的microVM进行强隔离。在执行工具调用前，由于等待LLM的时间非常长，短至1~2秒，长可能数十秒，通常通过 microVM进行快照休眠，让出CPU/内存资源，在LLM响应到达时候，恢复microVM进行工具执行。不同产品，恢复沙箱时间长短不等，E2B >570ms, Agent Substrate < 500ms。
+
+事实上，虚拟机是 20 多年前为了切分多核服务器的；容器是 10 年前为了应用生命周期打包封装，然后是云原生应用服务。
+
+这两样东西，没有一个是给AI Agent这种负载特征设计的。
 
 虚拟机、容器、云原生、服务网格……长久以来，这套技术栈都是面向长驻负载、通过单实例多并发业务流处理来保障资源大部分时间忙碌，因此按照并发规模来预留资源上限。
 
-这种业务逻辑以往十几年当然都跑得通，但是面向单实例的 AI Agent，没有会话的时候实例是空闲的，有活跃会话时，LLM 推理期间资源仍然是空闲的。实际上只有 AI Agent 主循环和工具执行的时候，才需要资源运行。主循环多久？**毫秒计**。工具执行多久？**也是毫秒计**。把一个虚拟机实例（或者跑在虚拟机里面的容器），无论何时都配置给单实例 AI Agent，资源实在太浪费了。
+这种业务逻辑以往十几年当然都跑得通，但是面向单实例的 AI Agent，没有会话的时候实例是空闲的，有活跃会话时，LLM 推理期间资源仍然是空闲的。实际上只有 AI Agent 主循环和工具执行的时候，才需要资源运行。主循环多久？**毫秒计**。工具执行多久？**也是毫秒计**。把一个microVM实例（或者跑在虚拟机里面的容器），无论何时都配置给单实例 AI Agent，资源实在太浪费了。
 
-AI Agent 是典型的 IO 为主的新型工作负载，和以往任何一种工作负载都完全不同。
+把推理循环和工具执行都塞进 VM/容器，核心矛盾就是：**严格隔离 vs 极致闲置**之间的矛盾。
 
-但是，现在所有的沙箱项目，针对 AI Agent 这种全新的工作负载，因为 AI Agent 的工具执行面临不安全的动态生成代码执行、需要高级别安全隔离，并没有考虑工作负载的特征需要全新的技术来应对，就把整个 AI Agent 都塞进 microVM，然后在虚拟机/容器的技术栈上缝缝补补来减少闲置浪费：每 Agent 一台 microVM/pod（Firecracker、Kata、gVisor……），然后使劲加速 microVM 的启动时间，加速快照生成时间，加速休眠时间，加速换出和恢复时间，snapshot/suspend/pause/resume/restore/ksm/cow……哪一项技术不是在十几二十年上缝缝补补过来的？
+AI Agent 是典型的 IO 为主的新型工作负载，和以往任何一种工作负载都完全不同。但是，现在所有的沙箱项目，针对 AI Agent 这种全新的工作负载，因为 AI Agent 的工具执行面临不安全的动态生成代码执行、需要高级别安全隔离，并没有考虑工作负载的特征需要全新的技术来应对，就把整个 AI Agent 都塞进 microVM，然后在虚拟机/容器的技术栈上缝缝补补来减少闲置浪费：每 Agent 一台 microVM/pod（Firecracker、Kata、gVisor……），然后使劲加速 microVM 的启动时间，加速快照生成时间，加速休眠时间，加速换出和恢复时间，snapshot/suspend/pause/resume/restore/……哪一项技术不是在十几二十年上缝缝补补过来的？
 
-现有的沙箱技术，想让 VM 或容器通过快照或快速启动变得"按需"，本质上只是给旧抽象涂口红。好像空闲的时间被资源复用起来了，但是快照存储/恢复、网络带宽和存储空间的消耗不是费用？额外的成本只不过在另外一端又冒出来了。
+现有的沙箱技术，通过快照恢复或快速启动来提高CPU内存的资源使用效率，并没有算过经济账。快照存储/恢复带来的额外资源和时间延迟开销、网络带宽和存储空间的消耗不是费用？500毫秒的microVM resume代价换1.3毫秒的执行，意味着1秒中内CPU内存仅仅只能执行1~2次工具调用，仍然是>90%的CPU内存被无价值工作所浪费了，这些额外开销合算吗。
 
 像 Meta 这样，给每个用户配置长期运行的 VM，成本实在太高了，可持续性在哪里？
 
@@ -68,7 +64,7 @@ Sandswap 把 AI Agent 的强隔离工具执行视为一等公民，完全为其�
 一套从零开始、为 AI Agent 打造的计算与磁盘解耦的 tinyVM 架构（[github.com/ChaoyiHuang/sandswap](https://github.com/ChaoyiHuang/sandswap)）：
 
 - ⚡ 纯计算 tinyVM：只有定制加固的 guest kernel + PID 1 warden。零内置 rootfs。
-- ⚡ 动态 SandFS swap：Agent 的 rootfs 目录（SandFS）通过 virtio-fs allow-dirs 按需挂载（冷路径约 2.3ms，热路径约 0.96ms），文件和 pip/apt 安装持久保留。
+- ⚡ 动态 SandFS swap：Agent 的 rootfs 目录（SandFS）通过 virtio-fs allow-dirs 按需挂载（冷路径约 2.3ms，热路径约 0.96ms），持久化内容不随切换而消失。
 - ⚡ 零历史包袱：没有 boot，没有 image pull，没有 snapshot/suspend/resume/restore。
 - ⚡ 毫秒级回收：空闲超过可配置阈值（最低 1ms）后，SandFS 异步换出、不阻塞响应路径（约 3.1ms），为下一个 Agent 清理状态。
 - ⚡ 四层强隔离：定制加固的 guest kernel、PID 1 warden、专用 sandvmm、主机侧防御，共同实现四层隔离——匹配甚至超过传统 VM。
@@ -76,6 +72,10 @@ Sandswap 把 AI Agent 的强隔离工具执行视为一等公民，完全为其�
 在裸金属 KVM 基准测试中，单台 tinyVM 理想情况下每秒可复用高达 183 次。Agent 推理要几秒，而命令执行只要毫秒，所以一台 tinyVM 每秒轮转 50-100 个 Agent——**沙箱成本降低 50-100 倍**。
 
 Agent 通过两个接口执行命令，语义完全一致——HTTPS 和 MCP（零代码改动）。每一条路径都为超低延迟设计，隔离安全从不为了速度妥协。同一架构也可延伸到 serverless 场景。
+
+一切持久化是Sandswap的第一架构原则。前文提到实际文件读写在毫秒级，即使1MB的文件，读或写也在2ms的级别，而LLM 的思考或推理时间通常为秒级，几秒到数十秒甚至更长，这样每次循环中任何工具执行结果的持久化相对于LLM响应来说，就微不足道的。**这种不对称性是 Sandswap 第一项架构设计原则的基础：一切都应持久化**。在AI Agent场景下，完全没有必要依赖内存状态快照。由于持久化快速且存放在SandFS中，它支持任务执行的回滚、重做和重放，同时允许 SandFS 安全地换入和换出 tinyVM。tinyVM 本身保持无状态，就无需在空闲的 LLM 轮次之间冻结/快照、恢复或维护 VM 内存镜像。**这一深入业务负载特征的原则使得Sandswap计算—磁盘解耦成为可能：磁盘是永远是持久化的状态事实来源，tinyVM 只是无状态的纯粹计算**。
+
+Claude Code，DeekSeek Harness，AgentScope可以和Sandswap无缝集成并完成真实的代码修改任务，说明Sandswap的机制完全可以用于真实的业务中。
 
 参考附录的负载基准报告、基准报告和复现说明。
 
@@ -89,12 +89,12 @@ Sandswap 从三个方面解决安全隔离。
 
 Sandswap 给 tinyVM 做了四层强隔离：
 
-| 层 | 位置 | 组件 | 保障什么 |
-| - | ---- | ---- | -------- |
-| 1 | Guest | 定制加固的 guest kernel + PID 1 warden | Agent 能用到的 syscall 全部白名单控制、最小权限化 |
-| 2 | Hypervisor | sandvmm | sandvmm 无任何 capability；被攻破也只能看到当前 SandFS，看不到其他 AI Agent 的 |
-| 3 | 租户绑定 | Sandlot | 一台 tinyVM 同一时刻只挂一个 SandFS；SandFS volname 随机化，目录名在 guest 内不可见 |
-| 4 | 主机侧 | sandvmm、sandlot 及所有进程与资源 | 角色分离，单点攻破只能获得最小权限、风险不扩散；bpf 程序保障传输路径安全 |
+| 层级 | 机制 | 安全作用 |
+|---|---|---|
+| 1. tinyVM 内 | Warden(PID 1) + 定制加固的guest内核: 以活动 SandFS 为根的 chroot/挂载栈；每次执行围栏（setsid、NO_NEW_PRIVS、能力丢弃、seccomp 拒绝列表）；Warden 自我加固；底层为加固内核。 | 客户机进程能命名什么：活动 SandFS 之上的路径不可达；即使完全敌对的智能体也无法触达 Warden 或逃逸挂载根。 |
+| 2. 每个 tinyVM | sandvmm(VMM): 单个 virtio-fs 设备；allowed_dirs 过滤器仅在按代别名下暴露活动 SandFS；列表外统一返回 ENOENT；openat2(RESOLVE_IN_ROOT) + O_NOFOLLOW。 | 客户机究竟能看到什么存在：同级租户为 ENOENT；即使 VMM 被攻陷，也受仅可遍历的共享根和 128 位派生名称约束。 |
+| 3. 每节点守护进程  | sandlot(exec/prov): 严格有序交换（一个 SandFS ↔ 一个 tinyVM）；四级不变量；存储平面从种子派生卷名，该种子从不暴露给 sandvmm。 | 交换边界：只有在换出被证明完成后才复用 VM；证明失败则强制销毁 VM；被攻陷的 VMM 无法枚举同级卷。 |
+| 4. 主机 | Host: 挂载标志（nosuid、nodev）；设备节点所有权；封闭的 DevicePolicy；vsockguard eBPF 程序仅放行 sandlot 到 Warden 端口；nftables 租户网络基线；服务身份拆分。 | 任何组件都无法从内部削弱的内容：挂载标志、设备所有权、租户网络基线，以及门控 Warden 端口的服务身份。 |
 
 详细可参考四层隔离一节：[Sandswap：面向 AI Agent 的超高效沙箱，第 11 页](https://chaoyihuang.github.io/posts/blog/sandswap-ultra-high-efficient-sandbox-for-ai-agents.html#11)。实际上在 overlay SandFS 下，base layer 在宿主机层面确保只读，Agent 只能写 `workspace/` 和 `/home/agent`，篡改不了 base layer 的任何东西。
 
@@ -150,7 +150,8 @@ Sandswap 把 egress 的 policy 控制交由第三方完成，但 Sandswap 在 ti
   <li>代码和文档：<a href="https://github.com/ChaoyiHuang/sandswap">github.com/ChaoyiHuang/sandswap</a></li>
   <li>裸金属 benchmark：<a href="https://chaoyihuang.github.io/sandswap/benchmark/baremetal.html">chaoyihuang.github.io/sandswap/benchmark/baremetal.html</a></li>
   <li>裸金属下负载 benchmark：<a href="https://chaoyihuang.github.io/sandswap/benchmark/baremetal-load.html">chaoyihuang.github.io/sandswap/benchmark/baremetal-load.html</a></li>
-  <li>Claude Managed Agents: get to production 10x faster：<a href="https://claude.com/resources/articles/claude-managed-agents">claude.com/resources/articles/claude-managed-agents</a></li>
+  <li>Sandswap + Claude Code / DSH / AgentScope：<a href="https://chaoyihuang.github.io/sandswap/examples">chaoyihuang.github.io/sandswap/examples</a></li>
+  <li>Claude Managed Agents: get to production 10x faster：<a href="https://claude.com/resources/articles/claude-managed-agents">claude.com/resources/articles/claude-managed-agents</a></li>  
 </ul>
 <p class="disclaimer">（文中观点均为作者个人观点）</p>
 </section>
