@@ -150,7 +150,7 @@ Sandswap 把 egress 的 policy 控制交由第三方完成，但 Sandswap 在 ti
   <li>代码和文档：<a href="https://github.com/ChaoyiHuang/sandswap">github.com/ChaoyiHuang/sandswap</a></li>
   <li>裸金属 benchmark：<a href="https://chaoyihuang.github.io/sandswap/benchmark/baremetal.html">chaoyihuang.github.io/sandswap/benchmark/baremetal.html</a></li>
   <li>裸金属下负载 benchmark：<a href="https://chaoyihuang.github.io/sandswap/benchmark/baremetal-load.html">chaoyihuang.github.io/sandswap/benchmark/baremetal-load.html</a></li>
-  <li>Sandswap + Claude Code / DSH / AgentScope：https://github.com/ChaoyiHuang/sandswap/examples </li>
+  <li>Sandswap + Claude Code / DSH / AgentScope：[sandswap/examples](https://github.com/ChaoyiHuang/sandswap/tree/main/examples) </li>
   <li>Claude Managed Agents: get to production 10x faster：<a href="https://claude.com/resources/articles/claude-managed-agents">claude.com/resources/articles/claude-managed-agents</a></li>  
 </ul>
 <p class="disclaimer">（文中观点均为作者个人观点）</p>
