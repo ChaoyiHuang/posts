@@ -46,13 +46,13 @@ In [Sandswap](https://github.com/ChaoyiHuang/sandswap), based on the two facts f
 - **True compute–disk decoupling:** the storage layer (the rootfs, i.e. SandFS) holds the complete workspace state, while the compute layer, the tinyVM, stays completely stateless (only the kernel and PID 1). A traditional stateful microVM pays **500–570 ms** of restore cost before every tool call (some products have optimized this to around 100 ms, but that is still too high). Sandswap takes **1–2 ms** to mount the persisted storage layer onto a clean, stateless compute slot (tinyVM) — in real Claude Code measurements, average per-call sandbox overhead is **1.37 ms**, less than 0.1% of total task time.
 - **Native time travel (rollback, redo, replay):** when every state change is recorded plainly in the filesystem rather than trapped in opaque process memory, debugging and fault tolerance become trivially simple — any task execution can be deterministically rolled back, redone, and fully replayed from disk.
 
+Sandswap tells the AI agent how it works and how to run at peak efficiency through auto-discovered MCP Instructions — trust that AI agents have enough intelligence to make their own decisions. That is exactly how it plays out in the real Claude Code case, where the average overhead per tool call is just 1.37 ms.
+
 ## Summary
 
 Traditional VMs and containers were built for workloads where in-memory state is precious and disk I/O is the bottleneck. AI agents flip the equation entirely: **the LLM is the real bottleneck, input/output data is bounded by the model context, and single-digit-millisecond persistent I/O is essentially free.**
 
 Only when persistent storage is the Single Source of Truth for state and compute returns to pure stateless execution does sandbox infrastructure truly fit the physical nature of AI agent workloads, and only then does resource efficiency reach its limit.
-
-Sandswap tells the AI agent how it works and how to run at peak efficiency through auto-discovered MCP Instructions — trust that AI agents have enough intelligence to make their own decisions.
 
 Both concerns get their own post: (1) extreme resource efficiency — the trusted reasoning loop moves out into logical multi-tenancy for higher density, while untrusted tool execution gets on-demand VM-grade strong isolation for higher resource-reuse efficiency; (2) tools for AI agents — server-class apps initialize slowly, and complex human-oriented tools like browsers load even more slowly, but lightweight tools built for AI agents are already happening, so on-demand tool calls won't be held back by long initialization times.
 
