@@ -11,7 +11,7 @@ date: 2026-12-28
 
 When engineers design the underlying runtime for autonomous AI agents, they tend to carry over the mental habits of traditional cloud computing — most typically, trying to preserve in-memory execution state with heavyweight VM memory snapshots. But once you actually do the math on the real data bounds of an LLM and look at the wall-clock cost of a real agent workflow, a completely different physical reality emerges.
 
-## The real byte bounds of LLM input and output
+## Bounded data
 
 Unlike traditional server applications that handle tens of thousands of concurrent requests and push gigabytes of state through memory, an AI agent is a single-instance application whose "cognitive bandwidth" is strictly bounded by the model's context limit and the API:
 
@@ -22,7 +22,7 @@ Unlike traditional server applications that handle tens of thousands of concurre
 
 In short: **whether input or output, every LLM call and tool execution has its data fan-in and fan-out physically bounded at the KB-to-few-MB scale.**
 
-## The time asymmetry that establishes the "first law"
+## Time asymmetry
 
 Next, compare how long it takes to persist these input/output bytes to disk against how long the LLM takes to reason and generate them.
 
@@ -38,9 +38,9 @@ In every turn of the agent loop, even persisting the full single-turn context li
 
 If saving state to persistent storage costs almost nothing, then keeping state in expensive volatile memory (RAM) during the model's idle thinking gaps, or relying on memory-snapshot restore, buys no real latency benefit — and incurs huge infrastructure cost (memory footprint, snapshot storage, cross-node snapshot network traffic).
 
-## What happens when you build a system around "persist everything"?
+## Persist Everything
 
-In [Sandswap](https://github.com/ChaoyiHuang/sandswap), we made "persist everything" the first architectural principle, and it led to three fundamental shifts in sandbox design:
+In [Sandswap](https://github.com/ChaoyiHuang/sandswap), based on the two facts from above — bounded data and time asymmetry — we made "persist everything" the first architectural principle, and it led to three fundamental shifts in sandbox design:
 
 - **Goodbye to VM memory snapshots:** since every file edit and tool output lands on disk directly, there is no need to freeze, serialize, restore, or maintain hundred-MB VM memory images while waiting for the model to think. (Even incremental or differential snapshots that shrink what must be saved still carry non-trivial state-sync and restore overhead.)
 - **True compute–disk decoupling:** the storage layer (the rootfs, i.e. SandFS) holds the complete workspace state, while the compute layer, the tinyVM, stays completely stateless (only the kernel and PID 1). A traditional stateful microVM pays **500–570 ms** of restore cost before every tool call (some products have optimized this to around 100 ms, but that is still too high). Sandswap takes **1–2 ms** to mount the persisted storage layer onto a clean, stateless compute slot (tinyVM) — in real Claude Code measurements, average per-call sandbox overhead is **1.37 ms**, less than 0.1% of total task time.
@@ -52,7 +52,9 @@ Traditional VMs and containers were built for workloads where in-memory state is
 
 Only when persistent storage is the Single Source of Truth for state and compute returns to pure stateless execution does sandbox infrastructure truly fit the physical nature of AI agent workloads, and only then does resource efficiency reach its limit.
 
-Sandswap tells the agent how to work optimally through MCP instructions — trust that AI agents have enough intelligence to make their own decisions. A follow-up post will specifically discuss whether the reasoning loop is logically isolated, and the long process cold-start problem: forcing human-oriented tools onto AI agents is only a transitional phase of this era, and what truly AI-agent-native tools should look like.
+Sandswap tells the AI agent how it works and how to run at peak efficiency through auto-discovered MCP Instructions — trust that AI agents have enough intelligence to make their own decisions.
+
+Both concerns get their own post: (1) extreme resource efficiency — the trusted reasoning loop moves out into logical multi-tenancy for higher density, while untrusted tool execution gets on-demand VM-grade strong isolation for higher resource-reuse efficiency; (2) tools for AI agents — server-class apps initialize slowly, and complex human-oriented tools like browsers load even more slowly, but lightweight tools built for AI agents are already happening, so on-demand tool calls won't be held back by long initialization times.
 
 ---
 
